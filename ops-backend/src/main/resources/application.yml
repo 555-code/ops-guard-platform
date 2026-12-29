@@ -1,0 +1,64 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: ops-backend
+  config:
+    # 自动加载本地私有配置（文件被 .gitignore 忽略；不存在时自动跳过，无需手动填 Active profiles）
+    import: optional:classpath:application-local.yml
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://${DB_HOST:127.0.0.1}:${DB_PORT:3306}/${DB_NAME:ops_guard_db}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:}
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 30MB
+  jackson:
+    date-format: yyyy-MM-dd HH:mm:ss
+    time-zone: Asia/Shanghai
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    db-config:
+      id-type: auto
+
+ops:
+  storage:
+    # 上传文件（运维文档、设备照片）本地存储根目录
+    upload-dir: ./uploads
+  security:
+    # 生产环境务必通过环境变量 OPS_JWT_SECRET 注入 >= 32 字节强随机密钥
+    jwt-secret: ${OPS_JWT_SECRET:OpsGuard-Local-Dev-Jwt-Secret-Change-In-Production-2026!}
+    jwt-expire-hours: 24
+    # 首次启动将 schema.sql 占位密码初始化为 BCrypt，演示环境默认口令（建议通过环境变量覆盖）
+    init-demo-passwords: true
+    demo-password: ${OPS_DEMO_PASSWORD:OpsGuard@2026}
+  vision:
+    # 同学A Python FastAPI 细粒度图像分类服务地址
+    base-url: ${VISION_SERVICE_URL:http://127.0.0.1:8001}
+    connect-timeout-ms: 2000
+    read-timeout-ms: 5000
+    low-confidence-threshold: 0.60
+  plagiarism:
+    # 同学C SimHash + LSH 查重预警海明距离阈值（<=12 即相似度 >=81.25%）
+    alert-hamming-threshold: 12
+    top-k: 5
+  llm:
+    # 同学B OpenAI 兼容 API 配置（如 DeepSeek / 通义千问 / 硅基流动等）
+    # 未设置 API Key 时，阶段二 SSE 研判将自动输出清晰的联调演示流，方便第一天前后端联调
+    base-url: ${LLM_BASE_URL:https://api.deepseek.com/v1}
+    api-key: ${LLM_API_KEY:}
+    chat-model: ${LLM_CHAT_MODEL:deepseek-chat}
+    embedding-base-url: ${LLM_EMBEDDING_BASE_URL:}
+    embedding-api-key: ${LLM_EMBEDDING_API_KEY:}
+    embedding-model: ${LLM_EMBEDDING_MODEL:BAAI/bge-m3}
+    timeout-seconds: 60
+
+logging:
+  level:
+    com.opsguard: info

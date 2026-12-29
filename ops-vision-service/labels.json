@@ -1,0 +1,38 @@
+[
+  {
+    "class_id": 0,
+    "model_code": "HW-S5735-L24T4S",
+    "model_name": "华为 CloudEngine S5735-L24T4S 交换机",
+    "device_type": "SWITCH"
+  },
+  {
+    "class_id": 1,
+    "model_code": "H3C-S5560X-30C",
+    "model_name": "新华三 H3C S5560X-30C 三层交换机",
+    "device_type": "SWITCH"
+  },
+  {
+    "class_id": 2,
+    "model_code": "CISCO-ISR4331",
+    "model_name": "思科 ISR 4331 集成多业务路由器",
+    "device_type": "ROUTER"
+  },
+  {
+    "class_id": 3,
+    "model_code": "HW-USG6555E",
+    "model_name": "华为 HiSecEngine USG6555E 防火墙",
+    "device_type": "FIREWALL"
+  },
+  {
+    "class_id": 4,
+    "model_code": "SF-AF-1000",
+    "model_name": "深信服下一代防火墙 AF-1000",
+    "device_type": "FIREWALL"
+  },
+  {
+    "class_id": 5,
+    "model_code": "DELL-R740",
+    "model_name": "Dell PowerEdge R740 机架式服务器",
+    "device_type": "SERVER"
+  }
+]

@@ -1,0 +1,232 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--text-body);
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 键盘焦点可见性（WCAG 可访问性） */
+:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+/* 数字与指标等宽对齐 */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.mono-text {
+  font-family: var(--font-mono);
+  font-size: var(--text-meta);
+}
+
+/* 统一页面容器与标题层级 */
+.page-shell {
+  max-width: 1440px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.page-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.page-title {
+  margin: 0;
+  font-size: var(--text-h1);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  line-height: 1.3;
+}
+
+.page-subtitle {
+  margin: 4px 0 0;
+  font-size: var(--text-meta);
+  color: var(--text-muted);
+}
+
+/* 统一白底表面面板（禁用多层嵌套带框卡片） */
+.surface-panel {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow-subtle);
+  padding: 20px 24px;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.panel-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.panel-heading h2 {
+  margin: 0;
+  font-size: var(--text-h2);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* 统一语义状态文本胶囊（仅用于真实数据状态） */
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: var(--text-meta);
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.status-pill--low,
+.status-pill--success {
+  color: var(--color-success);
+  background-color: var(--color-success-soft);
+}
+
+.status-pill--medium,
+.status-pill--warning {
+  color: var(--color-warning);
+  background-color: var(--color-warning-soft);
+}
+
+.status-pill--high,
+.status-pill--critical,
+.status-pill--danger {
+  color: var(--color-danger);
+  background-color: var(--color-danger-soft);
+}
+
+.status-pill--neutral {
+  color: var(--text-secondary);
+  background-color: var(--bg-subtle);
+}
+
+/* 工具筛选栏 */
+.toolbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.toolbar-filters {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* 轻量安全 Markdown 渲染排版 */
+.md-prose {
+  font-size: var(--text-body);
+  color: var(--text-primary);
+  line-height: 1.7;
+  max-width: 78ch;
+}
+
+.md-prose h2,
+.md-prose h3 {
+  margin: 16px 0 8px;
+  font-size: var(--text-h2);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.md-prose h2:first-child,
+.md-prose h3:first-child {
+  margin-top: 0;
+}
+
+.md-prose p {
+  margin: 0 0 10px;
+}
+
+.md-prose ul,
+.md-prose ol {
+  margin: 0 0 10px;
+  padding-left: 20px;
+}
+
+.md-prose li {
+  margin-bottom: 4px;
+}
+
+.md-prose blockquote {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--color-primary);
+  background-color: var(--bg-subtle);
+  color: var(--text-secondary);
+  border-radius: 0 6px 6px 0;
+}
+
+.md-prose code {
+  font-family: var(--font-mono);
+  font-size: var(--text-meta);
+  background-color: var(--bg-subtle);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.md-prose pre {
+  margin: 8px 0 12px;
+  padding: 12px 14px;
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  overflow-x: auto;
+}
+
+.md-prose pre code {
+  background: transparent;
+  padding: 0;
+}
+
+/* Element Plus 轻量微调 */
+.el-table {
+  --el-table-header-bg-color: var(--bg-subtle);
+  --el-table-header-text-color: var(--text-secondary);
+  --el-table-row-hover-bg-color: var(--bg-canvas);
+  --el-table-border-color: var(--border-subtle);
+  font-size: var(--text-body);
+}
+
+.el-button {
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
