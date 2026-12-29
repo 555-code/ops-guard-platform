@@ -5,9 +5,15 @@
         <h1 class="page-title">智能分析工作台</h1>
         <p class="page-subtitle">上传运维文档与设备照片，分阶段执行 SimHash 查重、细粒度设备识别与 RAG 风险研判</p>
       </div>
-      <div class="header-actions" v-if="stageOne">
-        <el-button @click="handleSubmitAudit" :loading="auditSubmitting">提交主管审核</el-button>
-        <el-button type="primary" :disabled="!sessionId" @click="openTicketDialog">一键转风险处置单</el-button>
+      <div class="header-actions">
+        <span class="engine-badge" :class="engineStatus.chatConfigured ? 'is-live' : 'is-demo'">
+          {{ engineStatus.chatConfigured ? `大模型直连 · ${engineStatus.chatModel}` : 'RAG 检索增强演示模式' }}
+        </span>
+        <el-button @click="openHistoryDrawer">历史任务 ({{ recentTasks.length }})</el-button>
+        <template v-if="stageOne">
+          <el-button @click="handleSubmitAudit" :loading="auditSubmitting">提交主管审核</el-button>
+          <el-button type="primary" :disabled="!sessionId" @click="openTicketDialog">一键转风险处置单</el-button>
+        </template>
       </div>
     </div>
 
@@ -102,9 +108,12 @@
         <span class="submit-hint">
           阶段一并发执行查重与识图（约 0.5–2 秒），确认设备型号后进入阶段二流式风险研判。
         </span>
-        <el-button type="primary" :loading="submitting" @click="handleStartAnalysis">
-          开始阶段一查重与识图
-        </el-button>
+        <div class="footer-btns">
+          <el-button v-if="inputMode === 'MANUAL'" @click="fillSampleIncident">填入演示巡检样例</el-button>
+          <el-button type="primary" :loading="submitting" @click="handleStartAnalysis">
+            开始阶段一查重与识图
+          </el-button>
+        </div>
       </div>
     </section>
 
@@ -165,7 +174,6 @@
         </div>
 
         <template v-if="stageOne.vision">
-          <!-- 低置信度 / 离线降级人工修正条 -->
           <div v-if="stageOne.vision.needManualConfirm" class="confirm-banner">
             <p class="confirm-tip">
               {{
@@ -194,7 +202,6 @@
             </div>
           </div>
 
-          <!-- Top-3 置信度条 -->
           <div v-if="stageOne.vision.topK?.length" class="topk-list">
             <div v-for="(cand, idx) in stageOne.vision.topK" :key="cand.model_code || idx" class="topk-item">
               <div class="topk-head">
@@ -210,7 +217,6 @@
             </div>
           </div>
 
-          <!-- 关联台账信息 -->
           <div v-if="stageOne.vision.matchedAsset" class="asset-brief">
             <div class="sub-section-title">自动关联设备台账</div>
             <dl class="kv-grid">
@@ -244,13 +250,17 @@
     <!-- 阶段二：同学 B RAG 运维智能体流式研判与多轮追问 -->
     <section v-if="stageOne" class="surface-panel">
       <div class="panel-heading">
-        <div>
+        <div class="agent-head-left">
           <h2>阶段二：RAG 运维智能体风险研判</h2>
+          <span v-if="retrievalMode" class="retrieval-tag">
+            检索策略：{{ retrievalModeLabel(retrievalMode) }}
+          </span>
         </div>
         <div class="agent-head-right">
           <span v-if="riskLevel" class="status-pill" :class="`status-pill--${riskLevel.toLowerCase()}`">
             风险等级：{{ riskLevel }}
           </span>
+          <el-button v-if="streaming" type="danger" plain @click="stopStreaming">停止生成</el-button>
           <el-button
             type="primary"
             :loading="streaming"
@@ -261,12 +271,19 @@
         </div>
       </div>
 
-      <!-- 知识库检索引用依据条 -->
+      <!-- 知识库检索引用依据条（可点击查看原文切片与 RRF 打分） -->
       <div v-if="citedRefs.length" class="refs-bar">
-        <span class="refs-label">命中安全知识库依据：</span>
-        <span v-for="r in citedRefs" :key="r.chunkId" class="ref-item">
-          {{ r.title }} ({{ r.score }})
-        </span>
+        <span class="refs-label">命中安全知识库依据（点击查看原文）：</span>
+        <button
+          v-for="(r, idx) in citedRefs"
+          :key="r.chunkId || idx"
+          type="button"
+          class="ref-chip"
+          @click="openRefDetail(r)"
+        >
+          <span>[{{ idx + 1 }}] {{ r.title }}</span>
+          <span class="ref-score tabular-nums">RRF {{ r.score }}</span>
+        </button>
       </div>
 
       <!-- 主研判流式输出 -->
@@ -282,7 +299,7 @@
         <div v-if="followUps.length" class="followup-list">
           <div v-for="(msg, i) in followUps" :key="i" class="followup-msg" :class="`is-${msg.role}`">
             <div class="msg-role">{{ msg.role === 'user' ? '我的追问' : 'OpsGuard 智能体' }}</div>
-            <div class="md-prose" v-html="renderSafeMarkdown(msg.content)" />
+            <div class="md-prose" v-html="renderSafeMarkdown(msg.content || '...')" />
           </div>
         </div>
 
@@ -298,6 +315,58 @@
         </form>
       </div>
     </section>
+
+    <!-- 历史分析任务回溯抽屉 -->
+    <el-drawer v-model="historyVisible" title="历史联合分析任务" size="460px">
+      <div v-if="recentTasks.length" class="history-list">
+        <button
+          v-for="t in recentTasks"
+          :key="t.taskId"
+          type="button"
+          class="history-item"
+          :class="{ 'is-active': stageOne?.taskId === t.taskId }"
+          @click="loadHistoryTask(t.taskId)"
+        >
+          <div class="history-top">
+            <strong>{{ t.title }}</strong>
+            <span
+              v-if="t.overallRisk"
+              class="status-pill"
+              :class="`status-pill--${t.overallRisk.toLowerCase()}`"
+            >
+              {{ t.overallRisk }}
+            </span>
+          </div>
+          <div class="history-meta tabular-nums">
+            <span>任务 #{{ t.taskId }}</span>
+            <span v-if="t.finalModelCode" class="mono-text">{{ t.finalModelCode }}</span>
+            <span v-if="t.maxSimilarity != null">相似度 {{ t.maxSimilarity }}%</span>
+            <span>{{ t.createdAt }}</span>
+          </div>
+        </button>
+      </div>
+      <el-empty v-else description="暂无历史分析记录" :image-size="64" />
+    </el-drawer>
+
+    <!-- 知识库引用切片详情抽屉 -->
+    <el-drawer v-model="refDrawerVisible" title="安全知识库命中依据详情" size="480px">
+      <template v-if="activeRef">
+        <dl class="ref-detail-meta">
+          <div><dt>切片标题</dt><dd>{{ activeRef.title }}</dd></div>
+          <div><dt>知识分类</dt><dd>{{ activeRef.knowledgeType || 'SOP' }}</dd></div>
+          <div><dt>关联型号</dt><dd class="mono-text">{{ activeRef.deviceModelTag || '通用安全规范' }}</dd></div>
+          <div>
+            <dt>检索打分</dt>
+            <dd class="tabular-nums">
+              RRF={{ activeRef.score }}
+              <template v-if="activeRef.bm25Rank"> · 全文排名 #{{ activeRef.bm25Rank }}</template>
+              <template v-if="activeRef.vectorRank"> · 向量排名 #{{ activeRef.vectorRank }} (cos={{ activeRef.cosineSim }})</template>
+            </dd>
+          </div>
+        </dl>
+        <div class="ref-detail-content">{{ activeRef.content }}</div>
+      </template>
+    </el-drawer>
 
     <!-- 一键转风险处置单弹窗 -->
     <el-dialog v-model="ticketDialogVisible" title="一键生成运维风险处置单" width="540px">
@@ -328,7 +397,13 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { submitAnalysisApi, confirmDeviceModelApi } from '@/api/analysis'
+import {
+  submitAnalysisApi,
+  confirmDeviceModelApi,
+  listAnalysisTasksApi,
+  getAnalysisTaskDetailApi,
+  getAgentStatusApi
+} from '@/api/analysis'
 import { listAssetOptionsApi } from '@/api/asset'
 import { getCategoryTreeApi, submitDocAuditApi } from '@/api/doc'
 import { createTicketApi } from '@/api/kb'
@@ -339,7 +414,7 @@ const modeOptions = [
   { label: '上传文档文件', value: 'UPLOAD' },
   { label: '在线录入正文', value: 'MANUAL' }
 ]
-const inputMode = ref('UPLOAD')
+const inputMode = ref('MANUAL')
 
 const form = reactive({
   title: '',
@@ -349,6 +424,9 @@ const form = reactive({
 
 const categoryTree = ref([])
 const assetOptions = ref([])
+const recentTasks = ref([])
+const engineStatus = ref({ chatConfigured: false, embeddingConfigured: false, chatModel: '' })
+
 const docFile = ref(null)
 const imageFile = ref(null)
 const imagePreviewUrl = ref('')
@@ -363,10 +441,15 @@ const streaming = ref(false)
 const sessionId = ref(null)
 const riskLevel = ref('')
 const riskSummary = ref('')
+const retrievalMode = ref('')
 const citedRefs = ref([])
 const agentOutput = ref('')
 const followUps = ref([])
 const followUpInput = ref('')
+
+const historyVisible = ref(false)
+const refDrawerVisible = ref(false)
+const activeRef = ref(null)
 
 const ticketDialogVisible = ref(false)
 const ticketSaving = ref(false)
@@ -397,6 +480,21 @@ const visionStatusClass = computed(() => {
   return 'status-pill--neutral'
 })
 
+function retrievalModeLabel(mode) {
+  return {
+    HYBRID: 'ngram 全文 + 内存向量 RRF 混合检索',
+    FULLTEXT_ONLY: 'MySQL ngram 全文 + 关键词 RRF 检索',
+    FALLBACK: '同型号知识兜底召回',
+    NONE: '通用基线模式'
+  }[mode] || mode
+}
+
+function fillSampleIncident() {
+  form.title = '综合楼 3F 华为 S5735 接入交换机 STP 环路广播风暴巡检记录'
+  form.content =
+    '巡检发现综合楼南310机柜A-U12 华为 CloudEngine S5735-L24T4S 接入交换机 CPU 利用率持续飙升至 94%，业务终端出现明显丢包与管理口卡顿。执行 display mac-address flapping record 发现 Gig0/0/14 端口存在频繁 MAC 漂移，怀疑办公区私接傻瓜交换机导致二层广播风暴，同时核查发现该设备仍残留 Telnet 服务未关闭。'
+}
+
 function handleDocFileChange(uploadFile) {
   docFile.value = uploadFile.raw
   if (!form.title && uploadFile.name) {
@@ -414,6 +512,56 @@ function handleImageRemove() {
   if (imagePreviewUrl.value) URL.revokeObjectURL(imagePreviewUrl.value)
   imageFile.value = null
   imagePreviewUrl.value = ''
+}
+
+function openRefDetail(refItem) {
+  activeRef.value = refItem
+  refDrawerVisible.value = true
+}
+
+async function openHistoryDrawer() {
+  historyVisible.value = true
+  try {
+    recentTasks.value = (await listAnalysisTasksApi(20)) || []
+  } catch {
+    // 忽略
+  }
+}
+
+async function loadHistoryTask(taskId) {
+  abortController?.abort()
+  streaming.value = false
+  try {
+    const detail = await getAnalysisTaskDetailApi(taskId)
+    stageOne.value = {
+      taskId: detail.taskId,
+      docId: detail.docId,
+      title: detail.title,
+      wordCount: detail.wordCount,
+      plagiarism: detail.plagiarism,
+      vision: detail.vision
+    }
+    manualModelCode.value = detail.vision?.finalModelCode || ''
+    const sess = detail.session
+    sessionId.value = sess?.id || null
+    riskLevel.value = sess?.riskLevel || ''
+    riskSummary.value = sess?.riskSummary || ''
+    citedRefs.value = safeParseJson(sess?.citedChunksJson)
+    retrievalMode.value = citedRefs.value[0]?.retrievalMode || ''
+    agentOutput.value = sess?.disposalPlan || ''
+
+    const msgs = detail.messages || []
+    // 第一条 ASSISTANT 消息即主研判报告，其余为多轮追问记录
+    const rest = msgs.length > 0 && msgs[0].role === 'ASSISTANT' ? msgs.slice(1) : msgs
+    followUps.value = rest.map((m) => ({
+      role: m.role === 'USER' ? 'user' : 'assistant',
+      content: m.content
+    }))
+    historyVisible.value = false
+    ElMessage.success(`已恢复历史分析任务 #${taskId}`)
+  } catch {
+    ElMessage.error('加载历史任务详情失败')
+  }
 }
 
 async function handleStartAnalysis() {
@@ -449,12 +597,14 @@ async function handleStartAnalysis() {
     manualModelCode.value = data.vision?.finalModelCode || ''
     sessionId.value = null
     riskLevel.value = ''
+    riskSummary.value = ''
+    retrievalMode.value = ''
     citedRefs.value = []
     agentOutput.value = ''
     followUps.value = []
     ElMessage.success('阶段一完成：已生成查重报告与设备识别结果')
+    loadRecentTasks()
 
-    // 若置信度正常或无需人工修正，自动紧接着启动阶段二流式研判
     if (!data.vision?.needManualConfirm) {
       startStageTwoStream()
     }
@@ -481,8 +631,13 @@ async function handleConfirmModel() {
   }
 }
 
+function stopStreaming() {
+  abortController?.abort()
+  streaming.value = false
+}
+
 async function startStageTwoStream() {
-  if (!stageOne.value?.taskId) return
+  if (!stageOne.value?.taskId || streaming.value) return
   abortController?.abort()
   abortController = new AbortController()
 
@@ -490,6 +645,7 @@ async function startStageTwoStream() {
   agentOutput.value = ''
   citedRefs.value = []
   riskLevel.value = ''
+  retrievalMode.value = ''
 
   try {
     await consumeSseStream({
@@ -499,6 +655,7 @@ async function startStageTwoStream() {
       onMeta(meta) {
         sessionId.value = meta.sessionId
         citedRefs.value = meta.references || []
+        retrievalMode.value = meta.retrievalMode || ''
       },
       onDelta(piece) {
         agentOutput.value += piece
@@ -507,6 +664,7 @@ async function startStageTwoStream() {
         sessionId.value = done.sessionId || sessionId.value
         riskLevel.value = done.riskLevel || 'MEDIUM'
         riskSummary.value = done.riskSummary || ''
+        loadRecentTasks()
       },
       onError(msg) {
         ElMessage.error(msg)
@@ -529,12 +687,15 @@ async function handleFollowUp() {
   const assistantEntry = reactive({ role: 'assistant', content: '' })
   followUps.value.push(assistantEntry)
 
+  abortController?.abort()
+  abortController = new AbortController()
   streaming.value = true
   try {
     await consumeSseStream({
       url: '/api/agent/chat/stream',
       method: 'POST',
       body: { sessionId: sessionId.value, question: q },
+      signal: abortController.signal,
       onDelta(piece) {
         assistantEntry.content += piece
       },
@@ -542,6 +703,10 @@ async function handleFollowUp() {
         ElMessage.error(msg)
       }
     })
+  } catch (err) {
+    if (err.name !== 'AbortError') {
+      ElMessage.error('追问连接中断，请重试')
+    }
   } finally {
     streaming.value = false
   }
@@ -585,11 +750,35 @@ async function submitRiskTicket() {
   }
 }
 
+async function loadRecentTasks() {
+  try {
+    recentTasks.value = (await listAnalysisTasksApi(20)) || []
+  } catch {
+    recentTasks.value = []
+  }
+}
+
+function safeParseJson(str) {
+  if (!str) return []
+  try {
+    return JSON.parse(str)
+  } catch {
+    return []
+  }
+}
+
 onMounted(async () => {
   try {
-    const [cats, assets] = await Promise.all([getCategoryTreeApi(), listAssetOptionsApi()])
+    const [cats, assets, status, tasks] = await Promise.all([
+      getCategoryTreeApi(),
+      listAssetOptionsApi(),
+      getAgentStatusApi(),
+      listAnalysisTasksApi(20)
+    ])
     categoryTree.value = cats || []
     assetOptions.value = assets || []
+    if (status) engineStatus.value = status
+    recentTasks.value = tasks || []
   } catch {
     // 忽略初始加载错误
   }
@@ -603,10 +792,36 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .header-actions,
-.agent-head-right {
+.agent-head-right,
+.agent-head-left,
+.footer-btns {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-wrap: wrap;
+}
+
+.engine-badge {
+  font-size: var(--text-meta);
+  padding: 4px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.engine-badge.is-live {
+  background-color: var(--color-success-soft);
+  border-color: #bfe3d4;
+  color: var(--color-success);
+}
+
+.retrieval-tag {
+  font-size: var(--text-meta);
+  color: var(--text-muted);
+  background-color: var(--bg-subtle);
+  padding: 2px 8px;
+  border-radius: var(--radius-control);
 }
 
 .submit-grid {
@@ -798,15 +1013,15 @@ onBeforeUnmount(() => {
 }
 
 .asset-brief {
-  padding-top: 14px;
+  padding-top: 12px;
   border-top: 1px solid var(--border-subtle);
 }
 
 .kv-grid {
-  margin: 0;
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px 16px;
+  margin: 0;
 }
 
 .kv-grid dt {
@@ -829,56 +1044,73 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding: 10px 14px;
+  padding: 10px 12px;
   background-color: var(--bg-subtle);
   border-radius: var(--radius-control);
-  margin-bottom: 16px;
-  font-size: var(--text-meta);
+  margin-bottom: 14px;
 }
 
 .refs-label {
-  color: var(--text-muted);
+  font-size: var(--text-meta);
   font-weight: 500;
+  color: var(--text-secondary);
 }
 
-.ref-item {
-  color: var(--color-primary);
+.ref-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-strong);
   background-color: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  padding: 2px 8px;
-  border-radius: 4px;
+  color: var(--color-primary);
+  font-size: var(--text-meta);
+  cursor: pointer;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.ref-chip:hover {
+  background-color: var(--color-primary-soft);
+  border-color: var(--color-primary);
+}
+
+.ref-score {
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
 .agent-stream-box {
   padding: 16px 20px;
-  background-color: var(--bg-canvas);
-  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-control);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-canvas);
 }
 
 .agent-placeholder {
   margin: 0;
-  font-size: var(--text-body);
+  padding: 20px;
+  text-align: center;
   color: var(--text-muted);
+  background-color: var(--bg-canvas);
+  border-radius: var(--radius-control);
 }
 
 .followup-section {
   margin-top: 18px;
   padding-top: 16px;
   border-top: 1px solid var(--border-subtle);
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
 }
 
 .followup-list {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
+  margin-bottom: 14px;
 }
 
 .followup-msg {
-  padding: 12px 16px;
+  padding: 12px 14px;
   border-radius: var(--radius-control);
   border: 1px solid var(--border-subtle);
 }
@@ -889,7 +1121,7 @@ onBeforeUnmount(() => {
 }
 
 .followup-msg.is-assistant {
-  background-color: var(--bg-surface);
+  background-color: var(--bg-canvas);
 }
 
 .msg-role {
@@ -904,7 +1136,84 @@ onBeforeUnmount(() => {
   gap: 10px;
 }
 
-@media (max-width: 1080px) {
+.history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.history-item {
+  width: 100%;
+  text-align: left;
+  padding: 12px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  background-color: var(--bg-surface);
+  cursor: pointer;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.history-item:hover {
+  border-color: var(--color-primary);
+  background-color: var(--bg-subtle);
+}
+
+.history-item.is-active {
+  border-color: var(--color-primary);
+  background-color: var(--color-primary-soft);
+}
+
+.history-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--text-body);
+  color: var(--text-primary);
+  margin-bottom: 6px;
+}
+
+.history-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: var(--text-meta);
+  color: var(--text-muted);
+}
+
+.ref-detail-meta {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+  margin: 0 0 16px;
+  padding: 12px 14px;
+  background-color: var(--bg-subtle);
+  border-radius: var(--radius-control);
+}
+
+.ref-detail-meta dt {
+  font-size: var(--text-meta);
+  color: var(--text-muted);
+}
+
+.ref-detail-meta dd {
+  margin: 2px 0 0;
+  font-size: var(--text-body);
+  color: var(--text-primary);
+}
+
+.ref-detail-content {
+  white-space: pre-wrap;
+  line-height: 1.75;
+  font-size: var(--text-body);
+  color: var(--text-primary);
+  padding: 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  background-color: var(--bg-canvas);
+}
+
+@media (max-width: 1024px) {
   .submit-grid,
   .stage-one-grid,
   .form-row-two {

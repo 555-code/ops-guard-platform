@@ -14,6 +14,7 @@ function formatInline(text) {
   return text
     .replace(/`([^`]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, '$1<em>$2</em>')
 }
 
 export function renderSafeMarkdown(markdown) {
@@ -55,12 +56,21 @@ export function renderSafeMarkdown(markdown) {
       continue
     }
 
-    if (trimmed.startsWith('### ')) {
+    if (/^[-*_]{3,}$/.test(trimmed)) {
+      closeList()
+      out.push('<hr />')
+    } else if (trimmed.startsWith('#### ')) {
+      closeList()
+      out.push(`<h4>${formatInline(trimmed.slice(5))}</h4>`)
+    } else if (trimmed.startsWith('### ')) {
       closeList()
       out.push(`<h3>${formatInline(trimmed.slice(4))}</h3>`)
     } else if (trimmed.startsWith('## ')) {
       closeList()
       out.push(`<h2>${formatInline(trimmed.slice(3))}</h2>`)
+    } else if (trimmed.startsWith('# ')) {
+      closeList()
+      out.push(`<h2>${formatInline(trimmed.slice(2))}</h2>`)
     } else if (trimmed.startsWith('&gt; ')) {
       closeList()
       out.push(`<blockquote>${formatInline(trimmed.slice(5))}</blockquote>`)
