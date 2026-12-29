@@ -18,4 +18,8 @@ public class LoginUser {
     private String username;
     private String realName;
     private List<String> roles;
+
+    public boolean hasRole(String roleCode) {
+        return roles != null && roleCode != null && roles.contains(roleCode);
+    }
 }
