@@ -1,7 +1,19 @@
 <template>
   <div class="layout-root">
-    <!-- 左侧纤细可折叠导航栏 -->
-    <aside class="layout-sidebar" :class="{ 'is-collapsed': collapsed }" aria-label="主导航">
+    <!-- 移动端抽屉遮罩 -->
+    <div
+      v-if="mobileMenuOpen"
+      class="mobile-backdrop"
+      aria-hidden="true"
+      @click="mobileMenuOpen = false"
+    />
+
+    <!-- 左侧纤细可折叠导航栏（移动端自动切换为抽屉） -->
+    <aside
+      class="layout-sidebar"
+      :class="{ 'is-collapsed': collapsed, 'is-mobile-open': mobileMenuOpen }"
+      aria-label="主导航"
+    >
       <div class="brand-bar">
         <svg class="brand-mark" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
           <path
@@ -64,7 +76,7 @@
             type="button"
             class="icon-btn"
             :aria-label="collapsed ? '展开侧边栏' : '折叠侧边栏'"
-            @click="collapsed = !collapsed"
+            @click="toggleSidebar"
           >
             <el-icon :size="18">
               <Expand v-if="collapsed" />
@@ -94,7 +106,7 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 
@@ -102,6 +114,22 @@ const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 const collapsed = ref(false)
+const mobileMenuOpen = ref(false)
+
+function toggleSidebar() {
+  if (window.innerWidth <= 900) {
+    mobileMenuOpen.value = !mobileMenuOpen.value
+  } else {
+    collapsed.value = !collapsed.value
+  }
+}
+
+watch(
+  () => route.path,
+  () => {
+    mobileMenuOpen.value = false
+  }
+)
 
 const fallbackMenus = [
   { id: 1, menuName: '运维态势大屏', routePath: '/dashboard', icon: 'DataBoard', children: [] },
@@ -220,8 +248,13 @@ async function handleLogout() {
 .layout-body {
   flex: 1;
   min-width: 0;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
+}
+
+.mobile-backdrop {
+  display: none;
 }
 
 .layout-topbar {
@@ -317,13 +350,35 @@ async function handleLogout() {
 }
 
 @media (max-width: 900px) {
+  .mobile-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background-color: rgba(15, 23, 42, 0.35);
+    z-index: 35;
+  }
+  .layout-sidebar {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: var(--sidebar-width);
+    z-index: 40;
+    transform: translateX(-100%);
+    transition: transform var(--transition-fast);
+  }
+  .layout-sidebar.is-mobile-open {
+    transform: translateX(0);
+  }
   .layout-main {
     padding: 16px;
   }
   .layout-topbar {
-    padding: 0 16px;
+    padding: 0 14px;
   }
-  .role-label {
+  .role-label,
+  .breadcrumb-parent,
+  .breadcrumb-sep {
     display: none;
   }
 }

@@ -2,6 +2,7 @@ package com.opsguard.system.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.opsguard.common.config.OpsProperties;
+import com.opsguard.rag.service.KnowledgeSeedService;
 import com.opsguard.system.entity.SysUser;
 import com.opsguard.system.mapper.SysUserMapper;
 import lombok.extern.slf4j.Slf4j;
@@ -13,7 +14,9 @@ import org.springframework.stereotype.Component;
 import java.util.List;
 
 /**
- * 首次启动初始化器：将 schema.sql 中的占位密码哈希替换为合法 BCrypt 哈希
+ * 首次启动初始化器：
+ * 1) 将 schema.sql 中的占位密码哈希替换为合法 BCrypt 哈希
+ * 2) 当安全知识库为空时自动预置 15 条标准网络安全与运维 SOP 切片
  */
 @Slf4j
 @Component
@@ -22,15 +25,31 @@ public class DataInitializer implements ApplicationRunner {
     private final SysUserMapper userMapper;
     private final PasswordEncoder passwordEncoder;
     private final OpsProperties opsProperties;
+    private final KnowledgeSeedService knowledgeSeedService;
 
-    public DataInitializer(SysUserMapper userMapper, PasswordEncoder passwordEncoder, OpsProperties opsProperties) {
+    public DataInitializer(
+            SysUserMapper userMapper,
+            PasswordEncoder passwordEncoder,
+            OpsProperties opsProperties,
+            KnowledgeSeedService knowledgeSeedService
+    ) {
         this.userMapper = userMapper;
         this.passwordEncoder = passwordEncoder;
         this.opsProperties = opsProperties;
+        this.knowledgeSeedService = knowledgeSeedService;
     }
 
     @Override
     public void run(ApplicationArguments args) {
+        initDemoPasswordsIfNeeded();
+        try {
+            knowledgeSeedService.seedDefaultsIfEmpty();
+        } catch (Exception ex) {
+            log.warn("安全知识库预置检查跳过: {}", ex.getMessage());
+        }
+    }
+
+    private void initDemoPasswordsIfNeeded() {
         if (!opsProperties.getSecurity().isInitDemoPasswords()) {
             return;
         }

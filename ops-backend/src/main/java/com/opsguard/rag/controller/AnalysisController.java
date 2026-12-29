@@ -8,10 +8,11 @@ import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.util.List;
 import java.util.Map;
 
 /**
- * 联合分析工作台入口控制器（阶段一：并行查重 + 设备图像细粒度分类）
+ * 联合分析工作台入口控制器（阶段一：并行查重 + 设备图像细粒度分类 + 历史任务回溯）
  */
 @RestController
 @RequestMapping("/api/analysis")
@@ -35,5 +36,17 @@ public class AnalysisController {
         return Result.ok(orchestratorService.submitStageOne(
                 UserContext.getUserId(), title, categoryId, docFile, content, deviceImage
         ));
+    }
+
+    /** 查询近期联合分析任务历史（工程师仅看本人，主管/管理员看全局） */
+    @GetMapping("/tasks")
+    public Result<List<Map<String, Object>>> listTasks(@RequestParam(defaultValue = "20") int limit) {
+        return Result.ok(orchestratorService.listRecentTasks(UserContext.get(), limit));
+    }
+
+    /** 恢复指定历史分析任务的阶段一与阶段二完整快照 */
+    @GetMapping("/tasks/{taskId}")
+    public Result<Map<String, Object>> taskDetail(@PathVariable Long taskId) {
+        return Result.ok(orchestratorService.getTaskDetail(taskId, UserContext.get()));
     }
 }

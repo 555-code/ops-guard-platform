@@ -1,10 +1,12 @@
 package com.opsguard.rag.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.opsguard.asset.entity.OpsAsset;
 import com.opsguard.asset.mapper.OpsAssetMapper;
 import com.opsguard.common.exception.BizException;
+import com.opsguard.common.security.LoginUser;
 import com.opsguard.common.storage.FileStorageService;
 import com.opsguard.doc.entity.OpsDocument;
 import com.opsguard.doc.mapper.OpsDocumentMapper;
@@ -24,19 +26,33 @@ import com.opsguard.vision.service.VisionClientService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * 同学 B 核心编排服务：串联阶段一（查重 || 图像分类并行）与阶段二（三源汇聚 -> RAG SSE 流式研判 & 多轮追问）
+ * 同学 B 核心编排服务：
+ * 1) 阶段一：CompletableFuture 并行执行「SimHash+LSH 查重」与「PyTorch 细粒度设备识别」
+ * 2) 阶段二：三源上下文汇聚 -> 混合检索安全知识库 -> SSE 流式研判与结构化风险提取
+ * 3) 多轮追问（延续原任务上下文）与独立安全知识库问答 + 历史分析任务回溯
  */
 @Slf4j
 @Service
 public class AnalysisOrchestratorService {
+
+    private static final Pattern HEADING_RISK_PATTERN = Pattern.compile(
+            "风险等级判定[：:\\s*`]*?(CRITICAL|HIGH|MEDIUM|LOW|严重|高危|中危|低危)",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern SECTION_TWO_PATTERN = Pattern.compile(
+            "##\\s*二[、.．\\s]*综合研判依据\\s*([\\s\\S]*?)(?=##\\s*三|$)"
+    );
 
     private final OpsDocumentMapper documentMapper;
     private final OpsAnalysisTaskMapper taskMapper;
@@ -99,6 +115,9 @@ public class AnalysisOrchestratorService {
             String manualContent,
             MultipartFile deviceImage
     ) {
+        if (title == null || title.isBlank()) {
+            throw new BizException(400, "请填写文档或巡检记录标题");
+        }
         String plainContent;
         String sourceType;
         String fileName = null;
@@ -115,7 +134,7 @@ public class AnalysisOrchestratorService {
             plainContent = parserService.normalizeText(manualContent);
             sourceType = "MANUAL";
         } else {
-            throw new BizException("请上传运维文档文件或在线录入巡检正文");
+            throw new BizException(400, "请上传运维文档文件或在线录入巡检正文");
         }
 
         // 1. 保存运维文档草稿
@@ -176,13 +195,153 @@ public class AnalysisOrchestratorService {
         return resp;
     }
 
-    /**
-     * 阶段二：汇聚 [文档正文 + Top-K相似文档 + 确认后的设备台账 + 混合检索安全知识库] -> SSE 流式研判
-     */
-    public SseEmitter streamStageTwoAnalysis(Long taskId, Long userId) {
+    /** 查询最近联合分析任务历史（工程师看本人，主管/管理员看全部） */
+    public List<Map<String, Object>> listRecentTasks(LoginUser user, int limit) {
+        int safeLimit = Math.max(1, Math.min(limit, 50));
+        boolean isManager = isManager(user);
+        List<OpsAnalysisTask> tasks = taskMapper.selectList(
+                new LambdaQueryWrapper<OpsAnalysisTask>()
+                        .eq(!isManager, OpsAnalysisTask::getCreatorId, user.getUserId())
+                        .orderByDesc(OpsAnalysisTask::getId)
+                        .last("LIMIT " + safeLimit)
+        );
+        if (tasks.isEmpty()) {
+            return List.of();
+        }
+        Set<Long> docIds = new HashSet<>();
+        Set<Long> taskIds = new HashSet<>();
+        for (OpsAnalysisTask t : tasks) {
+            docIds.add(t.getDocId());
+            taskIds.add(t.getId());
+        }
+        Map<Long, OpsDocument> docMap = new HashMap<>();
+        for (OpsDocument d : documentMapper.selectBatchIds(docIds)) {
+            docMap.put(d.getId(), d);
+        }
+        Map<Long, OpsPlagiarismRecord> plagMap = new HashMap<>();
+        for (OpsPlagiarismRecord p : plagiarismMapper.selectList(
+                new LambdaQueryWrapper<OpsPlagiarismRecord>().in(OpsPlagiarismRecord::getTaskId, taskIds))) {
+            plagMap.putIfAbsent(p.getTaskId(), p);
+        }
+        Map<Long, OpsImageRecognition> visionMap = new HashMap<>();
+        for (OpsImageRecognition v : recognitionMapper.selectList(
+                new LambdaQueryWrapper<OpsImageRecognition>().in(OpsImageRecognition::getTaskId, taskIds))) {
+            visionMap.putIfAbsent(v.getTaskId(), v);
+        }
+        Map<Long, OpsAgentSession> sessionMap = new HashMap<>();
+        for (OpsAgentSession s : sessionMapper.selectList(
+                new LambdaQueryWrapper<OpsAgentSession>()
+                        .in(OpsAgentSession::getTaskId, taskIds)
+                        .orderByDesc(OpsAgentSession::getId))) {
+            sessionMap.putIfAbsent(s.getTaskId(), s);
+        }
+
+        List<Map<String, Object>> list = new ArrayList<>();
+        for (OpsAnalysisTask t : tasks) {
+            OpsDocument d = docMap.get(t.getDocId());
+            OpsPlagiarismRecord p = plagMap.get(t.getId());
+            OpsImageRecognition v = visionMap.get(t.getId());
+            OpsAgentSession s = sessionMap.get(t.getId());
+
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("taskId", t.getId());
+            item.put("docId", t.getDocId());
+            item.put("title", d != null ? d.getTitle() : "任务#" + t.getId());
+            item.put("overallRisk", t.getOverallRisk());
+            item.put("agentStatus", t.getAgentStatus());
+            item.put("visionStatus", t.getVisionStatus());
+            item.put("finalModelCode", v != null ? v.getFinalModelCode() : null);
+            item.put("maxSimilarity", p != null ? p.getMaxSimilarity() : null);
+            item.put("isAlert", p != null && Integer.valueOf(1).equals(p.getIsDuplicateAlert()));
+            item.put("sessionId", s != null ? s.getId() : null);
+            item.put("createdAt", t.getCreatedAt());
+            list.add(item);
+        }
+        return list;
+    }
+
+    /** 回溯单个分析任务完整快照（恢复工作台阶段一结果、阶段二研判与多轮追问记录） */
+    public Map<String, Object> getTaskDetail(Long taskId, LoginUser user) {
         OpsAnalysisTask task = taskMapper.selectById(taskId);
         if (task == null) {
             throw new BizException(404, "联合分析任务不存在");
+        }
+        if (!isManager(user) && !Objects.equals(task.getCreatorId(), user.getUserId())) {
+            throw new BizException(403, "无权查看他人的分析任务");
+        }
+        OpsDocument doc = documentMapper.selectById(task.getDocId());
+        OpsPlagiarismRecord plag = plagiarismMapper.selectOne(
+                new LambdaQueryWrapper<OpsPlagiarismRecord>().eq(OpsPlagiarismRecord::getTaskId, taskId).last("LIMIT 1")
+        );
+        OpsImageRecognition vision = recognitionMapper.selectOne(
+                new LambdaQueryWrapper<OpsImageRecognition>().eq(OpsImageRecognition::getTaskId, taskId).last("LIMIT 1")
+        );
+        OpsAsset asset = (vision != null && vision.getMatchedAssetId() != null)
+                ? assetMapper.selectById(vision.getMatchedAssetId())
+                : null;
+        OpsAgentSession session = sessionMapper.selectOne(
+                new LambdaQueryWrapper<OpsAgentSession>()
+                        .eq(OpsAgentSession::getTaskId, taskId)
+                        .orderByDesc(OpsAgentSession::getId)
+                        .last("LIMIT 1")
+        );
+        List<OpsAgentMessage> messages = session == null
+                ? List.of()
+                : messageMapper.selectList(
+                        new LambdaQueryWrapper<OpsAgentMessage>()
+                                .eq(OpsAgentMessage::getSessionId, session.getId())
+                                .orderByAsc(OpsAgentMessage::getId)
+                );
+
+        Map<String, Object> plagView = null;
+        if (plag != null) {
+            plagView = new LinkedHashMap<>();
+            plagView.put("recordId", plag.getId());
+            plagView.put("simhashHex", plag.getSimhashHex());
+            plagView.put("maxSimilarity", plag.getMaxSimilarity());
+            plagView.put("minHammingDistance", plag.getMinHammingDistance());
+            plagView.put("isAlert", Integer.valueOf(1).equals(plag.getIsDuplicateAlert()));
+            plagView.put("matchedDocs", parseJsonListQuietly(plag.getMatchedDocsJson()));
+        }
+
+        Map<String, Object> visionView = null;
+        if (vision != null) {
+            visionView = new LinkedHashMap<>();
+            visionView.put("recognitionId", vision.getId());
+            visionView.put("imageUrl", vision.getImagePath());
+            visionView.put("status", vision.getStatus());
+            visionView.put("predictedModelCode", vision.getPredictedModelCode());
+            visionView.put("predictedModelName", vision.getPredictedModelName());
+            visionView.put("finalModelCode", vision.getFinalModelCode());
+            visionView.put("confidence", vision.getConfidence());
+            visionView.put("needManualConfirm",
+                    "LOW_CONFIDENCE".equals(vision.getStatus()) || "DEGRADED".equals(vision.getStatus()));
+            visionView.put("topK", parseJsonListQuietly(vision.getTopKJson()));
+            visionView.put("matchedAsset", asset);
+        }
+
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("taskId", task.getId());
+        resp.put("docId", task.getDocId());
+        resp.put("title", doc != null ? doc.getTitle() : "任务#" + task.getId());
+        resp.put("wordCount", doc != null ? doc.getWordCount() : 0);
+        resp.put("plagiarism", plagView);
+        resp.put("vision", visionView);
+        resp.put("session", session);
+        resp.put("messages", messages);
+        return resp;
+    }
+
+    /**
+     * 阶段二：汇聚 [文档正文 + Top-K相似文档 + 确认后的设备台账 + 混合检索安全知识库] -> SSE 流式研判
+     */
+    public SseEmitter streamStageTwoAnalysis(Long taskId, LoginUser user) {
+        OpsAnalysisTask task = taskMapper.selectById(taskId);
+        if (task == null) {
+            throw new BizException(404, "联合分析任务不存在");
+        }
+        if (!isManager(user) && !Objects.equals(task.getCreatorId(), user.getUserId())) {
+            throw new BizException(403, "无权对他人任务发起研判");
         }
         OpsDocument doc = documentMapper.selectById(task.getDocId());
         OpsPlagiarismRecord plag = plagiarismMapper.selectOne(
@@ -196,6 +355,7 @@ public class AnalysisOrchestratorService {
                 : null;
 
         SseEmitter emitter = new SseEmitter(120_000L);
+        Long userId = user.getUserId();
         analysisExecutor.execute(() -> {
             try {
                 task.setAgentStatus("STREAMING");
@@ -204,8 +364,9 @@ public class AnalysisOrchestratorService {
                 // 1. 混合检索运维安全知识库
                 String modelCode = vision != null ? vision.getFinalModelCode() : null;
                 String retrievalQuery = (modelCode != null ? modelCode + " " : "")
-                        + (doc != null ? doc.getTitle() + " " + truncate(doc.getPlainContent(), 300) : "");
+                        + (doc != null ? doc.getTitle() + " " + truncate(doc.getPlainContent(), 260) : "");
                 List<HybridRagService.RetrievedChunk> refs = hybridRagService.hybridSearch(retrievalQuery, modelCode, 5);
+                String retrievalMode = refs.isEmpty() ? "NONE" : refs.get(0).getRetrievalMode();
 
                 // 2. 创建研判会话记录
                 OpsAgentSession session = new OpsAgentSession();
@@ -216,11 +377,13 @@ public class AnalysisOrchestratorService {
                 session.setCitedChunksJson(toJsonQuietly(refs));
                 sessionMapper.insert(session);
 
-                // 先发送 meta 事件（前端立刻展示引用出处条）
-                emitter.send(SseEmitter.event().name("meta").data(Map.of(
-                        "sessionId", session.getId(),
-                        "references", refs
-                )));
+                // 先发送 meta 事件（前端立刻展示引用出处条与检索模式）
+                Map<String, Object> metaPayload = new LinkedHashMap<>();
+                metaPayload.put("sessionId", session.getId());
+                metaPayload.put("references", refs);
+                metaPayload.put("retrievalMode", retrievalMode);
+                metaPayload.put("engineMode", llmStreamClient.isChatConfigured() ? "LIVE_LLM" : "RAG_GROUNDED_DEMO");
+                emitter.send(SseEmitter.event().name("meta").data(metaPayload));
 
                 // 3. 拼装三源汇聚 Prompt 并流式调用大模型
                 List<Map<String, String>> promptMessages = buildAnalysisPrompt(doc, plag, vision, asset, refs);
@@ -232,9 +395,9 @@ public class AnalysisOrchestratorService {
                     }
                 });
 
-                // 4. 提取结构化风险等级并落库
+                // 4. 精准提取结构化风险等级与核心摘要并落库
                 String riskLevel = extractRiskLevel(fullAnswer);
-                String riskSummary = truncate(fullAnswer.replaceAll("[#*`>\\n]+", " ").trim(), 180);
+                String riskSummary = extractRiskSummary(fullAnswer);
 
                 session.setRiskLevel(riskLevel);
                 session.setRiskSummary(riskSummary);
@@ -263,10 +426,11 @@ public class AnalysisOrchestratorService {
                 task.setAgentStatus("FAILED");
                 taskMapper.updateById(task);
                 try {
-                    emitter.send(SseEmitter.event().name("error").data(Map.of("message", ex.getMessage())));
+                    emitter.send(SseEmitter.event().name("error").data(Map.of("message", ex.getMessage() == null ? "研判流中断" : ex.getMessage())));
                 } catch (Exception ignored) {
+                } finally {
+                    emitter.complete();
                 }
-                emitter.completeWithError(ex);
             }
         });
         return emitter;
@@ -275,25 +439,52 @@ public class AnalysisOrchestratorService {
     /**
      * 多轮追问（传入 sessionId）或独立安全知识库问答（sessionId 为空自动新建 KB_QA 会话）
      */
-    public SseEmitter streamChat(Long sessionId, String question, Long userId) {
+    public SseEmitter streamChat(Long sessionId, String question, String deviceModelTag, LoginUser user) {
         if (question == null || question.isBlank()) {
-            throw new BizException("提问内容不能为空");
+            throw new BizException(400, "提问内容不能为空");
         }
+        OpsAgentSession existingSession = null;
+        if (sessionId != null) {
+            existingSession = sessionMapper.selectById(sessionId);
+            if (existingSession == null) {
+                throw new BizException(404, "对话会话不存在");
+            }
+            if (!isManager(user) && !Objects.equals(existingSession.getUserId(), user.getUserId())) {
+                throw new BizException(403, "无权访问该对话会话");
+            }
+        }
+
+        final OpsAgentSession verifiedSession = existingSession;
+        final Long userId = user.getUserId();
         SseEmitter emitter = new SseEmitter(120_000L);
+
         analysisExecutor.execute(() -> {
             try {
-                OpsAgentSession session;
-                if (sessionId != null) {
-                    session = sessionMapper.selectById(sessionId);
-                    if (session == null) {
-                        throw new BizException(404, "对话会话不存在");
-                    }
-                } else {
+                OpsAgentSession session = verifiedSession;
+                if (session == null) {
                     session = new OpsAgentSession();
                     session.setSessionType("KB_QA");
                     session.setUserId(userId);
                     session.setSessionTitle(truncate(question.trim(), 40));
                     sessionMapper.insert(session);
+                }
+
+                // 若为研判会话的追问，自动带入原任务识别出的设备型号与风险摘要上下文
+                String preferredModel = (deviceModelTag != null && !deviceModelTag.isBlank()) ? deviceModelTag.trim() : null;
+                String analysisContext = null;
+                if ("ANALYSIS".equalsIgnoreCase(session.getSessionType()) && session.getTaskId() != null) {
+                    OpsImageRecognition vision = recognitionMapper.selectOne(
+                            new LambdaQueryWrapper<OpsImageRecognition>()
+                                    .eq(OpsImageRecognition::getTaskId, session.getTaskId())
+                                    .last("LIMIT 1")
+                    );
+                    if (preferredModel == null && vision != null) {
+                        preferredModel = vision.getFinalModelCode();
+                    }
+                    analysisContext = "当前追问关联联合分析任务 #" + session.getTaskId()
+                            + (preferredModel != null ? "（设备型号：" + preferredModel + "）" : "")
+                            + (session.getRiskLevel() != null ? "，前期判定风险等级：" + session.getRiskLevel() : "")
+                            + (session.getRiskSummary() != null ? "，摘要：" + session.getRiskSummary() : "");
                 }
 
                 // 保存本轮用户问题
@@ -304,11 +495,16 @@ public class AnalysisOrchestratorService {
                 messageMapper.insert(userMsg);
 
                 // 混合检索安全知识库
-                List<HybridRagService.RetrievedChunk> refs = hybridRagService.hybridSearch(question, null, 5);
-                emitter.send(SseEmitter.event().name("meta").data(Map.of(
-                        "sessionId", session.getId(),
-                        "references", refs
-                )));
+                String searchQuery = (preferredModel != null ? preferredModel + " " : "") + question.trim();
+                List<HybridRagService.RetrievedChunk> refs = hybridRagService.hybridSearch(searchQuery, preferredModel, 5);
+                String retrievalMode = refs.isEmpty() ? "NONE" : refs.get(0).getRetrievalMode();
+
+                Map<String, Object> metaPayload = new LinkedHashMap<>();
+                metaPayload.put("sessionId", session.getId());
+                metaPayload.put("references", refs);
+                metaPayload.put("retrievalMode", retrievalMode);
+                metaPayload.put("engineMode", llmStreamClient.isChatConfigured() ? "LIVE_LLM" : "RAG_GROUNDED_DEMO");
+                emitter.send(SseEmitter.event().name("meta").data(metaPayload));
 
                 // 读取最近 6 条上下文消息
                 List<OpsAgentMessage> history = messageMapper.selectList(
@@ -320,7 +516,7 @@ public class AnalysisOrchestratorService {
                 Collections.reverse(history);
 
                 List<Map<String, String>> messages = new ArrayList<>();
-                messages.add(Map.of("role", "system", "content", buildKbSystemPrompt(refs)));
+                messages.add(Map.of("role", "system", "content", buildKbSystemPrompt(refs, analysisContext)));
                 for (OpsAgentMessage m : history) {
                     messages.add(Map.of(
                             "role", "ASSISTANT".equalsIgnoreCase(m.getRole()) ? "assistant" : "user",
@@ -347,13 +543,44 @@ public class AnalysisOrchestratorService {
             } catch (Exception ex) {
                 log.error("智能体多轮问答异常", ex);
                 try {
-                    emitter.send(SseEmitter.event().name("error").data(Map.of("message", ex.getMessage())));
+                    emitter.send(SseEmitter.event().name("error").data(Map.of("message", ex.getMessage() == null ? "问答连接中断" : ex.getMessage())));
                 } catch (Exception ignored) {
+                } finally {
+                    emitter.complete();
                 }
-                emitter.completeWithError(ex);
             }
         });
         return emitter;
+    }
+
+    /** 删除本人（或管理员删除指定）会话及其全部消息 */
+    @Transactional(rollbackFor = Exception.class)
+    public void deleteSession(Long sessionId, LoginUser user) {
+        OpsAgentSession session = sessionMapper.selectById(sessionId);
+        if (session == null) {
+            throw new BizException(404, "对话会话不存在");
+        }
+        if (!isManager(user) && !Objects.equals(session.getUserId(), user.getUserId())) {
+            throw new BizException(403, "无权删除该对话会话");
+        }
+        messageMapper.delete(new LambdaQueryWrapper<OpsAgentMessage>().eq(OpsAgentMessage::getSessionId, sessionId));
+        sessionMapper.deleteById(sessionId);
+    }
+
+    /** 校验会话读取权限后返回消息列表 */
+    public List<OpsAgentMessage> getSessionMessages(Long sessionId, LoginUser user) {
+        OpsAgentSession session = sessionMapper.selectById(sessionId);
+        if (session == null) {
+            throw new BizException(404, "对话会话不存在");
+        }
+        if (!isManager(user) && !Objects.equals(session.getUserId(), user.getUserId())) {
+            throw new BizException(403, "无权查看该会话内容");
+        }
+        return messageMapper.selectList(
+                new LambdaQueryWrapper<OpsAgentMessage>()
+                        .eq(OpsAgentMessage::getSessionId, sessionId)
+                        .orderByAsc(OpsAgentMessage::getId)
+        );
     }
 
     private List<Map<String, String>> buildAnalysisPrompt(
@@ -365,15 +592,15 @@ public class AnalysisOrchestratorService {
     ) {
         String systemPrompt = """
                 你是企业网络与信息安全资深运维研判智能体（OpsGuard Agent）。
-                请严格结合以下三类证据输出结构化 Markdown 研判报告：
+                请严格结合以下三类证据输出结构化 Markdown 研判报告，严禁编造不存在的台账信息或 CVE 编号：
                 1. 【文档查重与历史相似故障】
                 2. 【细粒度视觉识别设备型号与资产台账】
                 3. 【安全知识库检索依据】
 
-                输出格式必须包含：
+                输出格式必须严格包含以下三节标题：
                 ## 一、风险等级判定：（仅限 LOW / MEDIUM / HIGH / CRITICAL 之一）
                 ## 二、综合研判依据
-                ## 三、推荐运维处置方案（分步骤给出可执行核查要点或命令）
+                ## 三、推荐运维处置方案（分步骤给出可执行只读核查命令、止损与加固步骤）
                 """;
 
         StringBuilder userContent = new StringBuilder();
@@ -413,30 +640,78 @@ public class AnalysisOrchestratorService {
         );
     }
 
-    private String buildKbSystemPrompt(List<HybridRagService.RetrievedChunk> refs) {
-        StringBuilder sb = new StringBuilder("你是 OpsGuard 网络安全与运维知识库智能助手。回答请准确、简洁、可操作，并优先依据以下检索到的内部知识片段作答：\n");
-        for (int i = 0; i < refs.size(); i++) {
-            sb.append("[").append(i + 1).append("] ").append(refs.get(i).getTitle())
-                    .append("：").append(refs.get(i).getContent()).append("\n");
+    private String buildKbSystemPrompt(List<HybridRagService.RetrievedChunk> refs, String analysisContext) {
+        StringBuilder sb = new StringBuilder("你是 OpsGuard 网络安全与运维知识库智能助手。回答请准确、简洁、可操作，优先使用只读排查命令并注明引用依据编号。\n");
+        if (analysisContext != null && !analysisContext.isBlank()) {
+            sb.append("【关联研判上下文】").append(analysisContext).append("\n");
+        }
+        sb.append("【检索到的内部安全知识片段】\n");
+        if (refs.isEmpty()) {
+            sb.append("（暂无直接命中切片，请结合通用网络与信息安全最佳实践谨慎回答并提示用户补充知识库）\n");
+        } else {
+            for (int i = 0; i < refs.size(); i++) {
+                sb.append("[").append(i + 1).append("] ").append(refs.get(i).getTitle())
+                        .append("：").append(refs.get(i).getContent()).append("\n");
+            }
         }
         return sb.toString();
     }
 
-    private String extractRiskLevel(String text) {
-        if (text == null) {
+    /**
+     * 精准提取风险等级：优先解析「## 一、风险等级判定：XXX」标题行，避免正文中出现“未造成严重后果”误判为 CRITICAL
+     */
+    public String extractRiskLevel(String text) {
+        if (text == null || text.isBlank()) {
             return "MEDIUM";
         }
-        String upper = text.toUpperCase(Locale.ROOT);
-        if (upper.contains("CRITICAL") || text.contains("严重")) {
-            return "CRITICAL";
+        Matcher headingMatcher = HEADING_RISK_PATTERN.matcher(text);
+        if (headingMatcher.find()) {
+            return normalizeRiskToken(headingMatcher.group(1));
         }
-        if (upper.contains("HIGH") || text.contains("高危")) {
-            return "HIGH";
-        }
-        if (upper.contains("LOW") || text.contains("低危")) {
-            return "LOW";
-        }
+        String head = text.length() > 160 ? text.substring(0, 160) : text;
+        String upperHead = head.toUpperCase(Locale.ROOT);
+        if (upperHead.contains("CRITICAL")) return "CRITICAL";
+        if (upperHead.contains("HIGH")) return "HIGH";
+        if (upperHead.contains("MEDIUM")) return "MEDIUM";
+        if (upperHead.contains("LOW")) return "LOW";
+        if (head.contains("严重")) return "CRITICAL";
+        if (head.contains("高危")) return "HIGH";
+        if (head.contains("低危")) return "LOW";
         return "MEDIUM";
+    }
+
+    /** 剔除顶部模式横幅与 Markdown 符号，优先提取「综合研判依据」作为简洁风险摘要 */
+    public String extractRiskSummary(String text) {
+        if (text == null || text.isBlank()) {
+            return "智能体已完成风险研判，请查看详细处置建议。";
+        }
+        String body = text;
+        Matcher sectionTwo = SECTION_TWO_PATTERN.matcher(text);
+        if (sectionTwo.find() && !sectionTwo.group(1).isBlank()) {
+            body = sectionTwo.group(1);
+        } else {
+            // 剔除首行引用提示横幅（> **[...]** ...）
+            body = text.replaceFirst("(?m)^>\\s*.*\\R+", "");
+        }
+        String cleaned = body
+                .replaceAll("[#*`>\\-]+", " ")
+                .replaceAll("\\s+", " ")
+                .trim();
+        return truncate(cleaned, 180);
+    }
+
+    private String normalizeRiskToken(String token) {
+        String upper = token.toUpperCase(Locale.ROOT);
+        return switch (upper) {
+            case "CRITICAL", "严重" -> "CRITICAL";
+            case "HIGH", "高危" -> "HIGH";
+            case "LOW", "低危" -> "LOW";
+            default -> "MEDIUM";
+        };
+    }
+
+    private boolean isManager(LoginUser user) {
+        return user != null && (user.hasRole("ADMIN") || user.hasRole("OPS_LEAD"));
     }
 
     private String truncate(String str, int maxLen) {
@@ -451,6 +726,18 @@ public class AnalysisOrchestratorService {
             return objectMapper.writeValueAsString(obj);
         } catch (Exception ex) {
             return "[]";
+        }
+    }
+
+    private List<Map<String, Object>> parseJsonListQuietly(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.readValue(json, new TypeReference<>() {
+            });
+        } catch (Exception ex) {
+            return List.of();
         }
     }
 }
