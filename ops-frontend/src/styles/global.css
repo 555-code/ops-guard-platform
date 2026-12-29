@@ -36,7 +36,9 @@ body,
 
 /* 统一页面容器与标题层级 */
 .page-shell {
+  width: 100%;
   max-width: 1440px;
+  min-width: 0;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -68,6 +70,8 @@ body,
 
 /* 统一白底表面面板（禁用多层嵌套带框卡片） */
 .surface-panel {
+  min-width: 0;
+  max-width: 100%;
   background-color: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-panel);
@@ -81,6 +85,7 @@ body,
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
   margin-bottom: 16px;
 }
 
@@ -220,6 +225,16 @@ body,
 
 .el-button {
   transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+
+.el-drawer {
+  max-width: 100vw;
+}
+
+@media (max-width: 640px) {
+  .surface-panel {
+    padding: 16px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

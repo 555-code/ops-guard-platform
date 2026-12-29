@@ -105,7 +105,7 @@
     </section>
 
     <!-- 导入知识弹窗（支持在线文本 + 文件上传双模式） -->
-    <el-dialog v-model="dialogVisible" title="导入安全规范 / SOP 知识文档" width="580px">
+    <el-dialog v-model="dialogVisible" title="导入安全规范 / SOP 知识文档" width="min(92vw, 580px)">
       <el-tabs v-model="importTab">
         <el-tab-pane label="在线粘贴文本" name="text" />
         <el-tab-pane label="上传文档文件 (.md / .txt / .docx / .pdf)" name="file" />
@@ -163,7 +163,7 @@
     </el-dialog>
 
     <!-- 编辑切片弹窗 -->
-    <el-dialog v-model="editVisible" title="编辑知识切片" width="580px">
+    <el-dialog v-model="editVisible" title="编辑知识切片" width="min(92vw, 580px)">
       <el-form :model="editForm" label-position="top">
         <el-form-item label="切片标题"><el-input v-model="editForm.chunkTitle" /></el-form-item>
         <div class="two-cols">
@@ -190,7 +190,7 @@
     </el-dialog>
 
     <!-- 查看全文抽屉 -->
-    <el-drawer v-model="previewVisible" title="知识切片详情" size="480px">
+    <el-drawer v-model="previewVisible" title="知识切片详情" size="min(92vw, 480px)">
       <template v-if="previewRow">
         <h3 class="preview-title">{{ previewRow.chunkTitle }}</h3>
         <div class="preview-meta">
@@ -203,7 +203,7 @@
     </el-drawer>
 
     <!-- 混合检索测试抽屉 -->
-    <el-drawer v-model="searchTestVisible" title="RAG 混合检索实时调测（RRF 融合打分）" size="540px">
+    <el-drawer v-model="searchTestVisible" title="RAG 混合检索实时调测（RRF 融合打分）" size="min(92vw, 540px)">
       <div class="test-controls">
         <el-input v-model="testQuery" placeholder="输入检索问题，如：S5735 广播风暴怎么排查" @keyup.enter="runSearchTest" />
         <el-select v-model="testModelTag" clearable placeholder="型号加权（可选）" style="width: 180px">
@@ -525,6 +525,7 @@ onMounted(async () => {
 
 .test-controls {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 16px;
 }

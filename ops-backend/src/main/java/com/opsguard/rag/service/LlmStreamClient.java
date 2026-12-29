@@ -48,13 +48,24 @@ public class LlmStreamClient {
 
     public boolean isChatConfigured() {
         String key = opsProperties.getLlm().getApiKey();
-        return key != null && !key.isBlank();
+        return isUsableKey(key);
     }
 
     public boolean isEmbeddingConfigured() {
         String base = opsProperties.getLlm().getEmbeddingBaseUrl();
         String key = opsProperties.getLlm().getEmbeddingApiKey();
-        return base != null && !base.isBlank() && key != null && !key.isBlank();
+        return base != null && !base.isBlank() && isUsableKey(key);
+    }
+
+    private boolean isUsableKey(String key) {
+        if (key == null || key.isBlank()) {
+            return false;
+        }
+        String trimmed = key.trim().toLowerCase(Locale.ROOT);
+        return !trimmed.startsWith("sk-xxx")
+                && !trimmed.startsWith("sk-your")
+                && !trimmed.contains("replace")
+                && !trimmed.contains("your_api_key");
     }
 
     /** 对外暴露安全的引擎运行态信息（严禁返回任何密钥或敏感地址） */
@@ -74,7 +85,7 @@ public class LlmStreamClient {
             return null;
         }
         try {
-            String url = trimTrailingSlash(opsProperties.getLlm().getEmbeddingBaseUrl()) + "/embeddings";
+            String url = resolveEndpointUrl(opsProperties.getLlm().getEmbeddingBaseUrl(), "/embeddings");
             String payload = objectMapper.writeValueAsString(Map.of(
                     "model", opsProperties.getLlm().getEmbeddingModel(),
                     "input", text.length() > 2000 ? text.substring(0, 2000) : text
@@ -119,7 +130,7 @@ public class LlmStreamClient {
             return emitRagGroundedDemoStream(messages, onDelta);
         }
 
-        String url = trimTrailingSlash(opsProperties.getLlm().getBaseUrl()) + "/chat/completions";
+        String url = resolveEndpointUrl(opsProperties.getLlm().getBaseUrl(), "/chat/completions");
         Map<String, Object> bodyMap = new LinkedHashMap<>();
         bodyMap.put("model", opsProperties.getLlm().getChatModel());
         bodyMap.put("stream", true);
@@ -135,11 +146,22 @@ public class LlmStreamClient {
                 .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(bodyMap), StandardCharsets.UTF_8))
                 .build();
 
-        HttpResponse<InputStream> response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
+        HttpResponse<InputStream> response;
+        try {
+            response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
+        } catch (Exception netEx) {
+            log.warn("外部大模型网络连接异常，自动降级为本地 RAG 依据研判: {}", netEx.getMessage());
+            return emitRagGroundedDemoStream(messages, onDelta, "外部大模型网络不可达，已自动降级为本地安全知识库混合检索研判");
+        }
         if (response.statusCode() != 200) {
             String err = new String(response.body().readAllBytes(), StandardCharsets.UTF_8);
-            String brief = err.length() > 260 ? err.substring(0, 260) + "..." : err;
-            throw new IllegalStateException("大模型接口调用失败 (HTTP " + response.statusCode() + "): " + brief);
+            String brief = err.length() > 160 ? err.substring(0, 160) + "..." : err;
+            log.warn("外部大模型返回 HTTP {}，自动降级为本地 RAG 依据研判: {}", response.statusCode(), brief);
+            return emitRagGroundedDemoStream(
+                    messages,
+                    onDelta,
+                    "外部大模型接口返回 HTTP " + response.statusCode() + "（请检查 base-url / chat-model / api-key），已自动降级为本地安全知识库混合检索研判"
+            );
         }
 
         StringBuilder full = new StringBuilder();
@@ -172,6 +194,10 @@ public class LlmStreamClient {
      * 自动解析真实召回的安全知识切片、设备台账与查重相似度，生成贴合当前场景的结构化研判与问答。
      */
     private String emitRagGroundedDemoStream(List<Map<String, String>> messages, Consumer<String> onDelta) throws InterruptedException {
+        return emitRagGroundedDemoStream(messages, onDelta, null);
+    }
+
+    private String emitRagGroundedDemoStream(List<Map<String, String>> messages, Consumer<String> onDelta, String degradeReason) throws InterruptedException {
         String systemPrompt = messages.isEmpty() ? "" : messages.get(0).getOrDefault("content", "");
         String lastUserPrompt = messages.isEmpty() ? "" : messages.get(messages.size() - 1).getOrDefault("content", "");
         boolean isAnalysisReport = systemPrompt.contains("风险等级判定");
@@ -180,8 +206,8 @@ public class LlmStreamClient {
         List<String[]> refs = extractReferencedSnippets(contextSource);
 
         List<String> segments = isAnalysisReport
-                ? buildGroundedAnalysisSegments(lastUserPrompt, refs)
-                : buildGroundedQaSegments(lastUserPrompt, refs);
+                ? buildGroundedAnalysisSegments(lastUserPrompt, refs, degradeReason)
+                : buildGroundedQaSegments(lastUserPrompt, refs, degradeReason);
 
         StringBuilder full = new StringBuilder();
         for (String seg : segments) {
@@ -192,13 +218,17 @@ public class LlmStreamClient {
         return full.toString();
     }
 
-    private List<String> buildGroundedAnalysisSegments(String userPrompt, List<String[]> refs) {
+    private List<String> buildGroundedAnalysisSegments(String userPrompt, List<String[]> refs, String degradeReason) {
         String inferredLevel = inferDemoRiskLevel(userPrompt);
         String assetLine = extractFirstGroup(ASSET_PATTERN, userPrompt, "未匹配具体设备台账，已按通用网络与安全基线评估");
         String simText = extractFirstGroup(SIMILARITY_PATTERN, userPrompt, "0.00");
 
         List<String> segments = new ArrayList<>();
-        segments.add("> **[RAG 检索增强演示模式]** 当前未配置外部大模型 `ops.llm.api-key`，以下结论由本地混合检索命中的内部知识库与三源证据自动汇聚生成；配置密钥后将无缝切换真实大模型。\n\n");
+        if (degradeReason != null && !degradeReason.isBlank()) {
+            segments.add("> **[智能体容错降级模式]** " + degradeReason + "。\n\n");
+        } else {
+            segments.add("> **[RAG 检索增强演示模式]** 当前未配置外部大模型 `ops.llm.api-key`，以下结论由本地混合检索命中的内部知识库与三源证据自动汇聚生成；配置密钥后将无缝切换真实大模型。\n\n");
+        }
         segments.add("## 一、风险等级判定：" + inferredLevel + "\n\n");
         segments.add("## 二、综合研判依据\n");
         segments.add("- **文档查重联动**：SimHash + LSH 检出历史最高相似度 **" + simText + "%**"
@@ -228,9 +258,13 @@ public class LlmStreamClient {
         return segments;
     }
 
-    private List<String> buildGroundedQaSegments(String question, List<String[]> refs) {
+    private List<String> buildGroundedQaSegments(String question, List<String[]> refs, String degradeReason) {
         List<String> segments = new ArrayList<>();
-        segments.add("> **[RAG 检索增强演示模式]** 已基于内部安全知识库混合检索结果整理如下可操作回复：\n\n");
+        if (degradeReason != null && !degradeReason.isBlank()) {
+            segments.add("> **[智能体容错降级模式]** " + degradeReason + "。\n\n");
+        } else {
+            segments.add("> **[RAG 检索增强演示模式]** 已基于内部安全知识库混合检索结果整理如下可操作回复：\n\n");
+        }
         if (refs.isEmpty()) {
             segments.add("### 排查建议\n");
             segments.add("当前知识库暂未命中与「" + (question.length() > 40 ? question.substring(0, 40) + "..." : question) + "」直接匹配的切片。\n\n");
@@ -291,6 +325,14 @@ public class LlmStreamClient {
         } catch (Exception ex) {
             return 0.0;
         }
+    }
+
+    private String resolveEndpointUrl(String baseUrl, String suffix) {
+        String clean = trimTrailingSlash(baseUrl == null ? "" : baseUrl.trim());
+        if (clean.endsWith(suffix)) {
+            return clean;
+        }
+        return clean + suffix;
     }
 
     private String trimTrailingSlash(String url) {

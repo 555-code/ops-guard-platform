@@ -317,7 +317,7 @@
     </section>
 
     <!-- 历史分析任务回溯抽屉 -->
-    <el-drawer v-model="historyVisible" title="历史联合分析任务" size="460px">
+    <el-drawer v-model="historyVisible" title="历史联合分析任务" size="min(92vw, 460px)">
       <div v-if="recentTasks.length" class="history-list">
         <button
           v-for="t in recentTasks"
@@ -349,7 +349,7 @@
     </el-drawer>
 
     <!-- 知识库引用切片详情抽屉 -->
-    <el-drawer v-model="refDrawerVisible" title="安全知识库命中依据详情" size="480px">
+    <el-drawer v-model="refDrawerVisible" title="安全知识库命中依据详情" size="min(92vw, 480px)">
       <template v-if="activeRef">
         <dl class="ref-detail-meta">
           <div><dt>切片标题</dt><dd>{{ activeRef.title }}</dd></div>
@@ -369,7 +369,7 @@
     </el-drawer>
 
     <!-- 一键转风险处置单弹窗 -->
-    <el-dialog v-model="ticketDialogVisible" title="一键生成运维风险处置单" width="540px">
+    <el-dialog v-model="ticketDialogVisible" title="一键生成运维风险处置单" width="min(92vw, 540px)">
       <el-form :model="ticketForm" label-position="top">
         <el-form-item label="工单标题">
           <el-input v-model="ticketForm.title" />
@@ -1218,6 +1218,12 @@ onBeforeUnmount(() => {
   .stage-one-grid,
   .form-row-two {
     grid-template-columns: 1fr;
+  }
+  .metric-row {
+    grid-template-columns: 1fr;
+  }
+  .followup-form {
+    flex-direction: column;
   }
 }
 </style>

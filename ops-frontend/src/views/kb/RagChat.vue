@@ -112,7 +112,7 @@
       </section>
     </div>
 
-    <el-drawer v-model="refDrawerVisible" title="引用知识切片详情" size="460px">
+    <el-drawer v-model="refDrawerVisible" title="引用知识切片详情" size="min(92vw, 460px)">
       <template v-if="activeRef">
         <dl class="ref-meta">
           <div><dt>切片标题</dt><dd>{{ activeRef.title }}</dd></div>

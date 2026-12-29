@@ -100,7 +100,7 @@
     </section>
 
     <!-- 新建工单弹窗 -->
-    <el-dialog v-model="createVisible" title="新建风险处置工单" width="540px">
+    <el-dialog v-model="createVisible" title="新建风险处置工单" width="min(92vw, 540px)">
       <el-form :model="createForm" label-position="top">
         <el-form-item label="工单标题">
           <el-input v-model="createForm.title" placeholder="例如：核心交换机 Telnet 明文服务整改" />
@@ -136,7 +136,7 @@
     </el-dialog>
 
     <!-- 流转操作弹窗（分派 / 处置 / 验收） -->
-    <el-dialog v-model="actionVisible" :title="actionTitle" width="500px">
+    <el-dialog v-model="actionVisible" :title="actionTitle" width="min(92vw, 500px)">
       <el-form label-position="top">
         <el-form-item v-if="actionMode === 'assign'" label="选择责任运维人员">
           <el-select v-model="actionForm.assigneeId" filterable placeholder="请选择工程师" style="width: 100%">
@@ -175,7 +175,7 @@
     </el-dialog>
 
     <!-- 工单全流程详情抽屉 -->
-    <el-drawer v-model="detailVisible" title="风险处置工单详情" size="560px">
+    <el-drawer v-model="detailVisible" title="风险处置工单详情" size="min(92vw, 560px)">
       <template v-if="detailRow">
         <div class="detail-head">
           <span class="mono-text">{{ detailRow.ticketNo }}</span>

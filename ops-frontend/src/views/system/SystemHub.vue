@@ -147,7 +147,7 @@
     </section>
 
     <!-- 用户新增/编辑弹窗 -->
-    <el-dialog v-model="userDialogVisible" :title="editingUserId ? '编辑用户信息' : '新增系统用户'" width="520px">
+    <el-dialog v-model="userDialogVisible" :title="editingUserId ? '编辑用户信息' : '新增系统用户'" width="min(92vw, 520px)">
       <el-form :model="userForm" label-position="top">
         <div class="two-cols">
           <el-form-item label="登录账号">
@@ -189,7 +189,7 @@
     </el-dialog>
 
     <!-- 重置密码弹窗 -->
-    <el-dialog v-model="resetPwdVisible" title="重置用户密码" width="420px">
+    <el-dialog v-model="resetPwdVisible" title="重置用户密码" width="min(92vw, 420px)">
       <el-form label-position="top">
         <el-form-item :label="`为账号 ${resetTargetName} 设置新密码（至少 6 位）`">
           <el-input v-model="newPassword" type="password" show-password />
@@ -202,7 +202,7 @@
     </el-dialog>
 
     <!-- 角色菜单授权抽屉 -->
-    <el-drawer v-model="roleDrawerVisible" :title="`配置角色权限 · ${activeRole?.roleName || ''}`" size="460px">
+    <el-drawer v-model="roleDrawerVisible" :title="`配置角色权限 · ${activeRole?.roleName || ''}`" size="min(92vw, 460px)">
       <template v-if="activeRole">
         <el-form label-position="top">
           <el-form-item label="角色权限说明">
@@ -228,7 +228,7 @@
     </el-drawer>
 
     <!-- 字典新增/编辑弹窗 -->
-    <el-dialog v-model="dictDialogVisible" :title="editingDictId ? '编辑数据字典' : '新增数据字典'" width="480px">
+    <el-dialog v-model="dictDialogVisible" :title="editingDictId ? '编辑数据字典' : '新增数据字典'" width="min(92vw, 480px)">
       <el-form :model="dictForm" label-position="top">
         <div class="two-cols">
           <el-form-item label="字典类型"><el-input v-model="dictForm.dictType" placeholder="如 risk_level" /></el-form-item>
@@ -246,7 +246,7 @@
     </el-dialog>
 
     <!-- 审计日志详情抽屉 -->
-    <el-drawer v-model="logDetailVisible" title="操作审计日志详情" size="480px">
+    <el-drawer v-model="logDetailVisible" title="操作审计日志详情" size="min(92vw, 480px)">
       <template v-if="activeLog">
         <dl class="log-kv">
           <div><dt>操作人</dt><dd>{{ activeLog.username || '匿名' }}</dd></div>

@@ -428,8 +428,9 @@ public class AnalysisOrchestratorService {
                 try {
                     emitter.send(SseEmitter.event().name("error").data(Map.of("message", ex.getMessage() == null ? "研判流中断" : ex.getMessage())));
                 } catch (Exception ignored) {
+                } finally {
+                    emitter.complete();
                 }
-                emitter.completeWithError(ex);
             }
         });
         return emitter;
@@ -544,8 +545,9 @@ public class AnalysisOrchestratorService {
                 try {
                     emitter.send(SseEmitter.event().name("error").data(Map.of("message", ex.getMessage() == null ? "问答连接中断" : ex.getMessage())));
                 } catch (Exception ignored) {
+                } finally {
+                    emitter.complete();
                 }
-                emitter.completeWithError(ex);
             }
         });
         return emitter;

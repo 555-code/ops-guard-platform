@@ -7,8 +7,10 @@ import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
+import java.io.IOException;
 import java.util.stream.Collectors;
 
 /**
@@ -17,6 +19,23 @@ import java.util.stream.Collectors;
 @Slf4j
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+    @ExceptionHandler(AsyncRequestNotUsableException.class)
+    public void handleSseClientAbort(AsyncRequestNotUsableException ex) {
+        // 客户端主动取消 SSE 流式连接时静默结束，不写入误导性 ERROR 堆栈
+        log.debug("客户端已断开异步/SSE连接: {}", ex.getMessage());
+    }
+
+    @ExceptionHandler(IOException.class)
+    public Result<Void> handleIoException(IOException ex) {
+        String msg = ex.getMessage() == null ? "" : ex.getMessage();
+        if (msg.contains("Broken pipe") || msg.contains("中止了一个已建立的连接") || msg.contains("Connection reset")) {
+            log.debug("客户端连接已重置: {}", msg);
+            return null;
+        }
+        log.error("IO 异常", ex);
+        return Result.fail(500, "网络或文件读写异常，请稍后重试");
+    }
 
     @ExceptionHandler(BizException.class)
     public Result<Void> handleBizException(BizException ex) {

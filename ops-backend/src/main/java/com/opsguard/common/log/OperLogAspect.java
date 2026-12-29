@@ -69,12 +69,14 @@ public class OperLogAspect {
         try {
             Object result = joinPoint.proceed();
             record.setStatus(1);
-            // 登录接口执行完成后再补充一次操作人信息（登录前 UserContext 尚未写入）
+            // 登录接口执行完成后从返回体中补充操作人信息（登录前不走 JWT 拦截器）
             if (record.getUsername() == null) {
                 LoginUser afterUser = UserContext.get();
                 if (afterUser != null) {
                     record.setUserId(afterUser.getUserId());
                     record.setUsername(afterUser.getUsername());
+                } else {
+                    fillLoginUserFromResult(result, record);
                 }
             }
             return result;
@@ -120,6 +122,28 @@ public class OperLogAspect {
             return masked.length() > 900 ? masked.substring(0, 900) + "..." : masked;
         } catch (Exception ex) {
             return "[unserializable]";
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void fillLoginUserFromResult(Object result, SysOperLog record) {
+        if (!(result instanceof com.opsguard.common.api.Result<?> res)) {
+            return;
+        }
+        Object data = res.getData();
+        if (!(data instanceof java.util.Map<?, ?> dataMap)) {
+            return;
+        }
+        Object userObj = dataMap.get("user");
+        if (userObj instanceof java.util.Map<?, ?> userMap) {
+            Object idVal = userMap.get("id");
+            Object unameVal = userMap.get("username");
+            if (idVal instanceof Number n) {
+                record.setUserId(n.longValue());
+            }
+            if (unameVal != null) {
+                record.setUsername(String.valueOf(unameVal));
+            }
         }
     }
 }
