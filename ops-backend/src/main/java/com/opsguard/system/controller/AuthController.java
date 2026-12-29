@@ -106,6 +106,25 @@ public class AuthController {
         return Result.ok();
     }
 
+    /** 当前登录用户自助修改密码（校验原密码） */
+    @PutMapping("/auth/password")
+    @OperLog(module = "身份认证", action = "修改个人密码")
+    public Result<Void> changePassword(@Valid @RequestBody ChangePasswordRequest req) {
+        SysUser user = userMapper.selectById(UserContext.getUserId());
+        if (user == null) {
+            throw new BizException(401, "用户不存在");
+        }
+        if (!passwordEncoder.matches(req.getOldPassword(), user.getPasswordHash())) {
+            throw new BizException(400, "原密码输入不正确");
+        }
+        if (req.getNewPassword().length() < 6) {
+            throw new BizException(400, "新密码长度不能少于 6 位");
+        }
+        user.setPasswordHash(passwordEncoder.encode(req.getNewPassword()));
+        userMapper.updateById(user);
+        return Result.ok();
+    }
+
     private List<SysMenu> buildMenuTree(List<SysMenu> flatMenus) {
         Map<Long, SysMenu> map = new LinkedHashMap<>();
         for (SysMenu m : flatMenus) {
@@ -134,5 +153,13 @@ public class AuthController {
         private String username;
         @NotBlank(message = "请输入登录密码")
         private String password;
+    }
+
+    @Data
+    public static class ChangePasswordRequest {
+        @NotBlank(message = "请输入原密码")
+        private String oldPassword;
+        @NotBlank(message = "请输入新密码")
+        private String newPassword;
     }
 }
