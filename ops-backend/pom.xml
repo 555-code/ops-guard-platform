@@ -25,6 +25,7 @@
         <poi.version>5.2.5</poi.version>
         <pdfbox.version>3.0.3</pdfbox.version>
         <easyexcel.version>4.0.3</easyexcel.version>
+        <jieba.version>1.0.2</jieba.version>
     </properties>
 
     <dependencies>
@@ -96,6 +97,13 @@
             <groupId>com.alibaba</groupId>
             <artifactId>easyexcel</artifactId>
             <version>${easyexcel.version}</version>
+        </dependency>
+
+        <!-- 中文分词（同学C：SimHash 特征提取，jieba-analysis 轻量词典版） -->
+        <dependency>
+            <groupId>com.huaban</groupId>
+            <artifactId>jieba-analysis</artifactId>
+            <version>${jieba.version}</version>
         </dependency>
 
         <!-- Lombok（显式 1.18.36 兼容 JDK 17/21/22） -->

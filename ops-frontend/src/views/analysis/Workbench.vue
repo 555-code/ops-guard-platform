@@ -134,7 +134,7 @@
         <div class="metric-row">
           <div>
             <span class="metric-label">最高相似度</span>
-            <strong class="metric-val tabular-nums">{{ stageOne.plagiarism?.maxSimilarity ?? 0 }}%</strong>
+            <strong class="metric-val tabular-nums">{{ formatSim(stageOne.plagiarism?.maxSimilarity) }}%</strong>
           </div>
           <div>
             <span class="metric-label">最小海明距离</span>
@@ -146,7 +146,9 @@
           </div>
         </div>
 
-        <div class="sub-section-title">Top-K 相似历史文档（LSH 分桶召回）</div>
+        <div class="sub-section-title">
+          Top-K 相似历史文档（LSH 分桶召回，候选 {{ stageOne.plagiarism?.candidateCount ?? 0 }} 篇）
+        </div>
         <div v-if="stageOne.plagiarism?.matchedDocs?.length" class="matched-list">
           <div
             v-for="item in stageOne.plagiarism.matchedDocs"
@@ -155,7 +157,7 @@
           >
             <div class="matched-head">
               <strong>{{ item.title }}</strong>
-              <span class="tabular-nums matched-score">相似度 {{ item.similarity }}% · 距离 {{ item.hammingDistance }}</span>
+              <span class="tabular-nums matched-score">相似度 {{ formatSim(item.similarity) }}% · 距离 {{ item.hammingDistance }}</span>
             </div>
             <p class="matched-summary">{{ item.summary }}</p>
           </div>
@@ -415,6 +417,10 @@ const modeOptions = [
   { label: '在线录入正文', value: 'MANUAL' }
 ]
 const inputMode = ref('MANUAL')
+
+function formatSim(v) {
+  return Number(v || 0).toFixed(2)
+}
 
 const form = reactive({
   title: '',
